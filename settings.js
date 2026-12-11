@@ -1,7 +1,7 @@
 globalThis.KopiSettings = {
   weekdays: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
   defaults() {
-    return { heading: 'Who’s buying today?', message: 'Gam Sia Lao Ban hehe', fallback: 'No scheduled buyer today',
+    return { enabled: true, heading: 'Who’s buying today?', message: 'Gam Sia Lao Ban hehe', fallback: 'No scheduled buyer today',
       days: { Monday: 'Patrick & Gan', Tuesday: 'YJ & Alaric', Wednesday: 'JT & Abram',
         Thursday: 'WR & Caesar', Friday: 'Man & Stanford', Saturday: '', Sunday: '' } };
   },
@@ -12,6 +12,7 @@ globalThis.KopiSettings = {
   validHero(value) {
     const string = (s, required = false) => typeof s === 'string' && s.length <= 200 && (!required || !!s.trim());
     return value && typeof value === 'object' && !Array.isArray(value) &&
+      (value.enabled === undefined || typeof value.enabled === 'boolean') &&
       string(value.heading, true) && string(value.message) && string(value.fallback, true) &&
       value.days && this.weekdays.every(day => string(value.days[day]));
   },

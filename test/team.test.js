@@ -22,8 +22,10 @@ test('D1 API: protected access, durable saves, validation and concurrent writes'
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default { fetch() { return new Response("ok"); } }', d1Databases: ['DB'] }));
   t.after(() => mf.dispose());
   const DB = await mf.getD1Database('DB');
-  const sql = await readFile(new URL('../migrations/0001_team.sql', import.meta.url), 'utf8');
-  for (const statement of sql.split(';').filter(s => s.trim())) await DB.prepare(statement).run();
+  for (const file of ['0001_team.sql', '0002_registered_teams.sql']) {
+    const sql = await readFile(new URL('../migrations/' + file, import.meta.url), 'utf8');
+    for (const statement of sql.replace(/^--.*$/gm, '').split(';').filter(s => s.trim())) await DB.prepare(statement).run();
+  }
   const env = { DB, TEAM_TOKEN_HASH: await tokenHash(token) };
   const request = (method = 'GET', body, auth = token, headers = {}) => new Request('https://kopi.test/api/team', {
     method, headers: { ...(auth ? { Authorization: 'Bearer ' + auth } : {}), 'Content-Type': 'application/json', ...headers },

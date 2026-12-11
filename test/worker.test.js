@@ -13,7 +13,8 @@ test('only order readouts can be voiced by the Worker', () => {
 
 test('speak endpoint is team-only and returns the AI clip as mp3', async () => {
   const token = 'a'.repeat(43), calls = [];
-  const env = { TEAM_TOKEN_HASH: await tokenHash(token), DB: {}, AI: { run: async (model, input, options) => {
+  const env = { TEAM_TOKEN_HASH: await tokenHash(token),
+    DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) }, AI: { run: async (model, input, options) => {
     calls.push({ model, input, options }); return input.speaker === 'orion' ? new Response('down', { status: 500 }) : new Response('mp3-bytes');
   } } };
   const text = KopiSpeech.text([{ line: 'Teh C', who: ['Bob'] }]);
@@ -34,7 +35,8 @@ test('Azure Singapore voice is preferred when configured, with Aura as backup', 
   let azureUp = true;
   globalThis.fetch = async (url, init) => { sent.push({ url, init }); return new Response(azureUp ? 'sg-mp3' : 'quota', { status: azureUp ? 200 : 429 }); };
   t.after(() => { globalThis.fetch = original; });
-  const env = { TEAM_TOKEN_HASH: await tokenHash(token), DB: {}, AZURE_SPEECH_KEY: 'k', AZURE_SPEECH_REGION: 'southeastasia',
+  const env = { TEAM_TOKEN_HASH: await tokenHash(token),
+    DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) }, AZURE_SPEECH_KEY: 'k', AZURE_SPEECH_REGION: 'southeastasia',
     AI: { run: async () => new Response('aura-mp3') } };
   const text = KopiSpeech.text([{ line: 'Teh C <Siu Dai> & Kopi', who: ['Bob'] }]);
   const call = body => worker.fetch(new Request('https://kopi.test/api/speak', { method: 'POST',

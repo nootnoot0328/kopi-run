@@ -46,6 +46,8 @@ globalThis.KopiTeamSync = class KopiTeamSync {
   }
   async load() {
     const data = await this.request();
+    this.name = data.name || '';
+    this.storageKey = data.teamId ? 'team.' + data.teamId : 'team';
     this.version = data.version;
     this.state = this.normalize(data.state);
     this.saved = JSON.stringify(this.state);

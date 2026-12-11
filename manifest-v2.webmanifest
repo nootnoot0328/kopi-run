@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Kopi Run",
+  "short_name": "Kopi Run",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFFCF4",
+  "theme_color": "#073F2C",
+  "icons": [
+    { "src": "/assets/kopirun-icon-192-v1.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/kopirun-icon-512-v1.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

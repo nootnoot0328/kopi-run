@@ -93,31 +93,57 @@ async function speak(request, env) {
   } });
 }
 
+
 async function api(request, env) {
   // Fail closed: a missing deployment secret never makes the roster public.
   if (!/^[a-f0-9]{64}$/.test(env.TEAM_TOKEN_HASH || '')) return json({ error: 'Team access is not configured.' }, 503);
-  const token = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
-  if (!token || await tokenHash(token) !== env.TEAM_TOKEN_HASH) return json({ error: 'Open the team invitation link to continue.' }, 401);
-  if (!env.DB) return json({ error: 'Team storage is not configured.' }, 503);
   const path = new URL(request.url).pathname;
+  if (path === '/api/teams') return registerTeam(request, env);
+  const token = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
+  if (!token) return json({ error: 'Open the team invitation link to continue.' }, 401);
+  if (!env.DB) return json({ error: 'Team storage is not configured.' }, 503);
+  const hash = await tokenHash(token);
+  const legacy = hash === env.TEAM_TOKEN_HASH;
+  const registered = legacy ? null : await env.DB.prepare('SELECT name, version, data FROM registered_teams WHERE token_hash = ?').bind(hash).first();
+  if (!legacy && !registered) return json({ error: 'Open the team invitation link to continue.' }, 401);
   if (path === '/api/speak') return speak(request, env);
   if (path !== '/api/team') return json({ error: 'Not found.' }, 404);
   if (request.method === 'GET') {
-    const row = await env.DB.prepare('SELECT version, data FROM team_state WHERE id = 1').first();
+    const row = legacy ? await env.DB.prepare('SELECT version, data FROM team_state WHERE id = 1').first() : registered;
     if (!row) return json({ error: 'Run the database migration first.' }, 503);
     const state = JSON.parse(row.data);
-    return json({ version: row.version, state: { ...state, hero: KopiSettings.hero(state.hero) } });
+    return json({ version: row.version, ...(registered ? { name: registered.name, teamId: hash } : {}), state: { ...state, hero: KopiSettings.hero(state.hero) } });
   }
   if (request.method !== 'PUT') return json({ error: 'Method not allowed.' }, 405);
   const input = await body(request, 256 * 1024, 'Team data is too large.');
   if (input instanceof Response) return input;
   if (!Number.isSafeInteger(input?.version) || input.version < 0 || !validState(input.state)) return json({ error: 'Invalid team data.' }, 400);
   const { roster, history, customs, groups, hero } = input.state;
-  const result = await env.DB.prepare(
-    "UPDATE team_state SET data = json_set(?, '$.hero', json(COALESCE(?, json_extract(data, '$.hero'), ?))), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND version = ?"
-  ).bind(JSON.stringify({ roster, history, customs, groups }), hero === undefined ? null : JSON.stringify(hero), JSON.stringify(KopiSettings.defaults()), input.version).run();
+  const fields = [JSON.stringify({ roster, history, customs, groups }), hero === undefined ? null : JSON.stringify(hero), JSON.stringify(KopiSettings.defaults())];
+  const result = legacy
+    ? await env.DB.prepare("UPDATE team_state SET data = json_set(?, '$.hero', json(COALESCE(?, json_extract(data, '$.hero'), ?))), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND version = ?").bind(...fields, input.version).run()
+    : await env.DB.prepare("UPDATE registered_teams SET data = json_set(?, '$.hero', json(COALESCE(?, json_extract(data, '$.hero'), ?))), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND version = ?").bind(...fields, hash, input.version).run();
   if (!result.meta.changes) return json({ error: 'A colleague has saved newer changes. Load the latest team list before editing again.' }, 409);
   return json({ version: input.version + 1 });
+}
+
+async function registerTeam(request, env) {
+  if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+  if (!env.DB) return json({ error: 'Team storage is not configured.' }, 503);
+  const input = await body(request, 2048, 'Team name is too long.');
+  if (input instanceof Response) return input;
+  const name = typeof input?.name === 'string' ? input.name.trim() : '';
+  if (!name || name.length > 80) return json({ error: 'Enter a team name of 1–80 characters.' }, 400);
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const creator = await tokenHash((request.headers.get('CF-Connecting-IP') || 'unknown') + '|' + env.TEAM_TOKEN_HASH);
+  const hero = KopiSettings.defaults();
+  hero.days = Object.fromEntries(KopiSettings.weekdays.map(day => [day, '']));
+  const state = { roster: [], history: [], customs: [], groups: [], hero };
+  const result = await env.DB.prepare("INSERT INTO registered_teams (token_hash, name, data, created_by) SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM registered_teams WHERE created_by = ?4 AND created_at > datetime('now', '-1 hour')) < 5")
+    .bind(await tokenHash(token), name, JSON.stringify(state), creator).run();
+  if (!result.meta.changes) return json({ error: 'Too many teams created recently. Please try again in an hour.' }, 429);
+  return json({ token, name }, 201);
 }
 
 export default {
@@ -125,7 +151,7 @@ export default {
     try {
       const path = new URL(request.url).pathname;
       if (path.startsWith('/api/')) return await api(request, env);
-      if (!['/', '/index.html', '/settings.js', '/team.js', '/people.js', '/speech.js', '/sw.js'].includes(path)) return new Response('Not found', { status: 404 });
+      if (!path.startsWith('/assets/') && !['/', '/index.html', '/manifest-v2.webmanifest', '/settings.js', '/team.js', '/people.js', '/orders.js', '/speech.js', '/sw.js'].includes(path)) return new Response('Not found', { status: 404 });
       const response = await env.ASSETS.fetch(request);
       const headers = new Headers(response.headers);
       headers.set('Referrer-Policy', 'no-referrer');
