@@ -257,6 +257,28 @@ html.counter-screen .syncbar time{color:rgba(255,255,255,.65)}
 .chip.grp.static{cursor:default;background:#fff;color:var(--ink);border-color:var(--jade)}
 .chip .x{background:none;border:none;color:var(--chilli);font-size:17px;font-weight:800;
   padding:0 0 0 4px;line-height:1}
+.usual-hero{display:flex;flex-direction:column;align-items:center;margin:4px 0 6px}
+.usual-main{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;padding:16px 12px 14px;
+  background:#fff;border:2px solid var(--line);border-radius:16px;color:var(--ink)}
+.usual-main.static{border-color:var(--jade)}
+.usual-hero.on .usual-main{border-color:var(--jade);background:#EAF4EF}
+.usual-main strong{font-size:20px;font-weight:800;text-align:center}
+.usual-main em{font-style:normal;font-size:13px;font-weight:700;color:var(--jade)}
+.usual-label{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.usual-edit{margin-top:8px;font-size:14px;color:var(--mute);text-decoration:underline;text-underline-offset:3px}
+.usual-row{display:flex;gap:8px}
+.usual-row .opt{flex:1;text-align:left}
+.usual-pencil{min-width:48px;border:2px solid var(--line);border-radius:11px;background:#fff;font-size:18px;color:var(--mute)}
+.today-only{margin:6px 0 2px;padding:9px 11px;border-radius:10px;background:#FFF4E0;color:var(--amber-deep);font-size:14px}
+.link.back{display:block;margin:12px auto 0;color:var(--mute)}
+.ordering-alert{margin:10px 12px 0;padding:13px 14px;border-radius:14px;background:var(--amber);color:var(--ink);
+  box-shadow:0 2px 0 var(--amber-deep)}
+.ordering-alert strong{display:block;font-size:17px;font-weight:800}
+.ordering-alert p{margin:5px 0 0;font-size:14px;line-height:1.4}
+.late-changes{margin:0 0 12px;padding:13px 14px;border-radius:14px;background:#FFF4E0;border:2px solid var(--amber);color:var(--ink)}
+.late-changes strong{display:block;font-size:16px;color:var(--amber-deep)}
+.late-changes ul{margin:8px 0 0;padding-left:18px;font-size:15px;line-height:1.5}
+.late-changes p{margin:6px 0 0;font-size:13px;color:var(--mute)}
 .warnline{color:var(--amber-deep);background:#FFF4E0;border-radius:9px;padding:8px;margin-top:8px}
 .rowmain{flex:1;background:none;border:none;text-align:left;padding:0;min-width:0}
 .rowmain .tags{display:block;font-size:12px;color:var(--jade);margin-top:1px}
@@ -611,6 +633,7 @@ if(navigator.storage&&navigator.storage.persist){try{navigator.storage.persist()
 <script src="team.js"></script>
 <script src="people.js"></script>
 <script src="orders.js"></script>
+<script src="run.js"></script>
 <script src="speech.js"></script>
 <script>
 /* Kopitiam Run — local standalone app, or one cloud-backed team list. */
@@ -638,6 +661,13 @@ const store = {
 const K = { roster: "kr.roster.v1", history: "kr.history.v1", draft: "kr.draft.v1",
             custom: "kr.custom.v1", groups: "kr.groups.v1", active: "kr.active.v1", hero: 'kr.hero.v1' };
 let team = null;
+let run = null; // today's shared run, in team mode only
+/* Identifies this phone, so its own "at the counter" signal is not shown back to it. */
+const DEVICE = (() => {
+  let id = store.get('kr.device.v1', '');
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) { id = crypto.randomUUID(); store.set('kr.device.v1', id); }
+  return id;
+})();
 const initial = (field, key, fallback) => team ? team.state[field] : store.get(key, fallback);
 const localKey = key => team ? key + '.' + team.storageKey : key;
 
@@ -866,7 +896,32 @@ function BrandLogo({ reversed = false }) {
 function App() {
   const [roster, setRoster] = useState(() => initial('roster', K.roster, []));
   const [history, setHistory] = useState(() => initial('history', K.history, []));
-  const [picked, setPicked] = useState(() => KopiPeople.restoreDraft(store.get(localKey(K.draft), {}), roster));
+  /* In team mode today's picks live on the server and every phone sees the same run;
+     otherwise they stay on this phone, as before. */
+  const [localPicked, setLocalPicked] = useState(() => run ? {} : KopiPeople.restoreDraft(store.get(localKey(K.draft), {}), roster));
+  const [runTick, setRunTick] = useState(0);
+  // Same object until the picks really change: the counter, receipt and speech treat a new
+  // object as a changed order, and the run refreshes every few seconds.
+  const sharedPicked = useRef({});
+  const picked = useMemo(() => {
+    if (!run) return localPicked;
+    const next = run.view(roster);
+    if (JSON.stringify(next) !== JSON.stringify(sharedPicked.current)) sharedPicked.current = next;
+    return sharedPicked.current;
+  }, [runTick, roster, localPicked]);
+  const pickedRef = useRef(picked); pickedRef.current = picked;
+  /* Send only what changed, one person at a time, so colleagues tapping together never clash. */
+  function setPicked(update, newPeople = []) {
+    const before = pickedRef.current;
+    const next = typeof update === 'function' ? update(before) : update;
+    if (!run) { setLocalPicked(next); return; }
+    const people = [...newPeople, ...roster];
+    const key = name => { const person = people.find(p => p.name === name); return person ? KopiPeople.identity(person) : 'name:' + name; };
+    for (const name of Object.keys(before)) if (!(name in next)) void run.pick(key(name), name, null);
+    for (const [name, drink] of Object.entries(next)) if (before[name] !== drink) void run.pick(key(name), name, drink);
+  }
+  const [counterStart, setCounterStart] = useState(null);
+  const finishing = useRef(false);
   const [extras, setExtras] = useState([]);
   const [screen, setScreen] = useState("who");
   useLayoutEffect(() => {
@@ -888,7 +943,7 @@ function App() {
   useEffect(() => { if (group && groups.indexOf(group) === -1) setGroup(""); }, [groups, group]);
   useEffect(() => { if (!team) store.set(K.roster, roster); }, [roster]);
   useEffect(() => { if (!team) store.set(K.history, history); }, [history]);
-  useLayoutEffect(() => store.set(localKey(K.draft), KopiPeople.draft(picked, roster)), [picked, roster]);
+  useLayoutEffect(() => { if (!run) store.set(localKey(K.draft), KopiPeople.draft(localPicked, roster)); }, [localPicked, roster]);
   useEffect(() => { if (!team) store.set(K.hero, hero); }, [hero]);
   useLayoutEffect(() => {
     if (team) team.queue({ roster, history, customs, groups, hero });
@@ -897,7 +952,7 @@ function App() {
     if (!team) return;
     const unsubscribe = team.subscribe((state, previous) => {
       if (!state) return;
-      setPicked(picked => KopiPeople.reconcile(previous.roster, state.roster, picked));
+      if (!run) setLocalPicked(picked => KopiPeople.reconcile(previous.roster, state.roster, picked));
       setRoster(state.roster); setHistory(state.history);
       setCustoms(state.customs); setGroups(state.groups); setHero(state.hero); setSheet(null);
     });
@@ -915,6 +970,34 @@ function App() {
       window.removeEventListener('beforeunload', warn);
     };
   }, []);
+
+  useEffect(() => {
+    if (!run) return;
+    const unsubscribe = run.subscribe(() => setRunTick(n => n + 1));
+    const poll = () => { if (!document.hidden) void run.refresh(); };
+    const interval = setInterval(poll, 5000);
+    const clock = setInterval(() => setRunTick(n => n + 1), 30000); // lets an expired counter banner disappear
+    window.addEventListener('focus', poll);
+    window.addEventListener('online', poll);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      unsubscribe(); clearInterval(interval); clearInterval(clock);
+      window.removeEventListener('focus', poll); window.removeEventListener('online', poll);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, []);
+  /* While this phone shows the counter, everyone else is told the order is being placed. */
+  useEffect(() => {
+    if (!run || screen !== 'counter' || !Object.keys(pickedRef.current).length) return;
+    finishing.current = false;
+    setCounterStart({ ...pickedRef.current });
+    void run.setOrdering(DEVICE, true);
+    const renew = setInterval(() => void run.setOrdering(DEVICE, true), 5 * 60 * 1000);
+    return () => {
+      clearInterval(renew); setCounterStart(null);
+      if (!finishing.current) void run.setOrdering(DEVICE, false);
+    };
+  }, [screen]);
 
   const orders = useMemo(() => [
     ...Object.keys(picked).map((who) => ({ who, drink: picked[who] })),
@@ -935,14 +1018,18 @@ function App() {
     });
   }
   function setDrink(name, drink) { setPicked((p) => ({ ...p, [name]: drink })); setSheet(null); }
-  function setUsualDrink(name, oldDrink, drink) {
+  /* Changing a usual only changes today's drink when that usual was today's pick,
+     or when the person built this drink for today and chose to keep it. */
+  function setUsualDrink(name, oldDrink, drink, forToday = false) {
     setRoster(roster => roster.map(person => person.name === name ? KopiPeople.setUsual(person, oldDrink, drink) : person));
-    setDrink(name, drink);
+    if (forToday || pickedRef.current[name] === oldDrink) setDrink(name, drink);
+    else setSheet(null);
   }
   function addPerson(name, drink) {
-    name = roster.find(p => p.name.toLowerCase() === name.toLowerCase())?.name || name;
-    setRoster((r) => r.some((x) => x.name.toLowerCase() === name.toLowerCase()) ? r : [...r, { id: crypto.randomUUID(), name, usuals: [drink] }]);
-    setPicked((p) => ({ ...p, [name]: drink }));
+    const existing = roster.find(p => p.name.toLowerCase() === name.toLowerCase());
+    const person = existing || { id: crypto.randomUUID(), name, usuals: [drink] };
+    if (!existing) setRoster((r) => r.some((x) => x.name.toLowerCase() === name.toLowerCase()) ? r : [...r, person]);
+    setPicked((p) => ({ ...p, [person.name]: drink }), [person]);
     setSheet(null);
   }
   function addExtra(d) { setExtras((e) => [...e, d]); setSheet(null); }
@@ -954,7 +1041,8 @@ function App() {
   function renamePerson(oldName, name) {
     try {
       const next = KopiPeople.rename({ roster, history, picked }, oldName, name);
-      setRoster(next.roster); setHistory(next.history); setPicked(next.picked);
+      setRoster(next.roster); setHistory(next.history);
+      if (!run) setLocalPicked(next.picked); // shared picks follow the person's identity, not their name
       return { name: next.name };
     } catch (error) { return { error: error.message }; }
   }
@@ -1013,11 +1101,12 @@ function App() {
 
   function closeRun() {
     if (!orders.length) return;
-    const run = { ts: Date.now(), orders: orders.filter((o) => o.who) };
-    const nh = [...history, run].slice(-60);
+    const entry = { ts: Date.now(), orders: orders.filter((o) => o.who) };
+    const nh = [...history, entry].slice(-60);
     setHistory(nh);
     setRoster((r) => relearn(r, nh));
-    setPicked({}); setExtras([]); setScreen("who");
+    if (run) { finishing.current = true; void run.finish(DEVICE); } else setLocalPicked({});
+    setExtras([]); setScreen("who");
   }
   function beginMotion(kind, action) {
     if (motionLock.current || !orders.length) return;
@@ -1062,20 +1151,22 @@ function App() {
       </header>
 
       ${team ? html`<${TeamStatus} detailed=${screen === 'set'} />` : !standalone && html`<${InstallBanner} />`}
+      ${run && (screen === 'who' || screen === 'drink') && html`<${OrderingAlert} hero=${hero} />`}
       ${(screen === 'who' || screen === 'drink') && hero.enabled !== false && html`<${BuyerHero} hero=${hero} />`}
       ${screen === "who" && html`<${Who} ...${{ roster, picked, extras, setExtras, orders, lines, toggle, setSheet, setScreen, groups, group, setGroup }} onStartCounter=${startCounter} />`}
       ${screen === "drink" && html`<${ByDrink} roster=${roster.filter((p) => inGroup(p, group))} picked=${picked} customs=${customs}
         noteCustom=${noteCustom} setScreen=${setScreen}
         onAssign=${(who, line) => setPicked((p) => ({ ...p, [who]: line }))}
         onOneOff=${(line) => setExtras((e) => [...e, line])} />`}
-      ${screen === "counter" && html`<${Counter} lines=${lines} onFinish=${finishRun} />`}
+      ${screen === "counter" && html`<${Counter} lines=${lines} onFinish=${finishRun}
+        picked=${picked} since=${counterStart} onSeen=${() => setCounterStart({ ...picked })} />`}
       ${screen === "set" && html`<${Setup} ...${{ roster, setRoster, history, setHistory, customs, setCustoms, mergeShare,
         groups, setGroups, addGroup, removeGroup, setPersonGroups, renamePerson, movePerson, hero, setHero }} />`}
 
       ${sheet && sheet.mode === "change" && html`
         <${ChangeSheet} person=${roster.find((r) => r.name === sheet.name)} current=${picked[sheet.name]}
           customs=${customs} noteCustom=${noteCustom}
-          onSaveUsual=${(oldDrink, drink) => setUsualDrink(sheet.name, oldDrink, drink)}
+          onSaveUsual=${(oldDrink, drink, forToday) => setUsualDrink(sheet.name, oldDrink, drink, forToday)}
           onPick=${(d) => setDrink(sheet.name, d)} onCancel=${() => setSheet(null)} />`}
       ${sheet && sheet.mode === "new" && html`
         <${NewSheet} customs=${customs} noteCustom=${noteCustom}
@@ -1350,26 +1441,75 @@ function Shell({ title, children, onCancel }) {
     </div>`;
 }
 
+/* Tapping a drink picks it for today, nothing more. Changing a usual is its own,
+   clearly labelled step, so nobody rewrites their usual while ordering for today. */
 function ChangeSheet({ person, current, onPick, onSaveUsual, onCancel, customs, noteCustom }) {
-  const [building, setBuilding] = useState(false);
-  const [editingUsual, setEditingUsual] = useState(null);
+  const [step, setStep] = useState(null); // null | { build } | { edit: usual } | { confirm: drink }
   if (!person) return null;
-  if (editingUsual !== null) return html`<${Builder} title=${person.name + ' — edit usual drink'}
-    initialLine=${editingUsual} buttonText="Save usual drink"
-    helpText="Saved for future runs and used for this order."
-    customs=${customs} noteCustom=${noteCustom} onCancel=${() => setEditingUsual(null)}
-    onAdd=${drink => onSaveUsual(editingUsual, drink)} />`;
-  if (building) return html`<${Builder} title=${person.name + " — today"} customs=${customs}
-    noteCustom=${noteCustom} onCancel=${() => setBuilding(false)} onAdd=${onPick} />`;
-  return html`
-    <${Shell} title=${person.name + " wants something else"} onCancel=${onCancel}>
-      <div class="label">Their usual drinks · tap to edit</div>
-      <div class="stack">
-        ${person.usuals.map((u) => html`
-          <button class=${"opt" + (u === current ? " on" : "")} onClick=${() => setEditingUsual(u)}>${u}</button>`)}
+  const [top, ...others] = person.usuals;
+  if (step?.edit !== undefined) return html`<${Builder} title=${person.name + ' — change usual'}
+    initialLine=${step.edit} buttonText="Save usual drink"
+    helpText=${'Replaces ' + step.edit + ' as a usual, for every run from now on.'}
+    customs=${customs} noteCustom=${noteCustom} onCancel=${() => setStep(null)}
+    onAdd=${drink => onSaveUsual(step.edit, drink, false)} />`;
+  if (step?.build) return html`<${Builder} title=${person.name + ' — today'} buttonText="Next"
+    customs=${customs} noteCustom=${noteCustom} onCancel=${() => setStep(null)}
+    onAdd=${drink => person.usuals.includes(drink) ? onPick(drink) : setStep({ confirm: drink })} />`;
+  if (step?.confirm) return html`
+    <${Shell} title=${person.name} onCancel=${onCancel}>
+      <div class="usual-hero">
+        <div class="usual-main static">
+          <span class="usual-label">New drink</span>
+          <${DrinkIcon} line=${step.confirm} size=${44} />
+          <strong>${step.confirm}</strong>
+        </div>
       </div>
-      <button class="ghost" onClick=${() => setBuilding(true)}>Drink something different today</button>
+      <button class="primary" onClick=${() => onPick(step.confirm)}>Today only</button>
+      <button class="ghost" onClick=${() => onSaveUsual(top, step.confirm, true)}>Today, and make it my usual</button>
+      <div class="note">Making it a usual replaces <strong>${top}</strong> for future runs.</div>
+      <button class="link back" onClick=${() => setStep({ build: true })}>Back</button>
     <//>`;
+  const custom = current && !person.usuals.includes(current);
+  return html`
+    <${Shell} title=${person.name} onCancel=${onCancel}>
+      <div class=${'usual-hero' + (current === top ? ' on' : '')}>
+        <button class="usual-main" onClick=${() => onPick(top)}>
+          <span class="usual-label">Usual</span>
+          <${DrinkIcon} line=${top} size=${44} />
+          <strong>${top}</strong>
+          <em>${current === top ? '✓ Today’s drink' : 'Tap for today'}</em>
+        </button>
+        <button class="link usual-edit" aria-label=${'Change usual ' + top} onClick=${() => setStep({ edit: top })}>✎ Change usual</button>
+      </div>
+      ${custom && html`<div class="today-only">Today only: <strong>${current}</strong></div>`}
+      ${others.length > 0 && html`
+        <div class="label">Other usuals · tap for today</div>
+        <div class="stack">
+          ${others.map((u) => html`<div class="usual-row">
+            <button class=${'opt' + (u === current ? ' on' : '')} onClick=${() => onPick(u)}>${u}</button>
+            <button class="usual-pencil" aria-label=${'Change usual ' + u} onClick=${() => setStep({ edit: u })}>✎</button>
+          </div>`)}
+        </div>`}
+      <button class="ghost" onClick=${() => setStep({ build: true })}>Something different today</button>
+    <//>`;
+}
+
+/* Shown on every other phone's main page while the buyer has the counter open. */
+function OrderingAlert({ hero }) {
+  const status = run.orderingBy();
+  const unsent = run.offline && run.unsent;
+  if ((!status || status.device === DEVICE) && !unsent) return null;
+  const buyer = hero.enabled !== false ? KopiSettings.buyer(hero) : '';
+  const who = buyer && buyer !== hero.fallback ? buyer : 'The buyer';
+  const minutes = status ? Math.floor((Date.now() + run.skew - status.startedAt) / 60000) : 0;
+  return html`
+    ${status && status.device !== DEVICE && html`<div class="ordering-alert" role="status" aria-live="polite">
+      <strong>🧾 Lao ban is ordering already</strong>
+      <p>${who} ${/ & | and /i.test(who) ? 'are' : 'is'} at the counter${minutes > 0 ? ' · ' + minutes + ' min' : ''}.
+        Changes now may not make it — tell them directly.</p>
+    </div>`}
+    ${unsent > 0 && html`<div class="nag status bad" role="alert"><strong>${unsent} drink ${unsent === 1 ? 'change' : 'changes'} not sent yet</strong>
+      <p>Keep this page open. It retries when you are back online.</p></div>`}`;
 }
 
 function NewSheet({ onAdd, onExtra, onCancel, customs, noteCustom }) {
@@ -1580,11 +1720,24 @@ function OrderReceipt({ lines, animated = false, titleId, collecting = false, he
   </section>`;
 }
 
-function Counter({ lines, onFinish }) {
+/* What changed in the shared run after the buyer opened the counter. */
+function lateChanges(since, picked) {
+  if (!since) return [];
+  const out = [];
+  for (const [name, drink] of Object.entries(picked)) {
+    if (!(name in since)) out.push({ name, text: 'joined · ' + drink });
+    else if (since[name] !== drink) out.push({ name, text: since[name] + ' → ' + drink });
+  }
+  for (const [name, drink] of Object.entries(since)) if (!(name in picked)) out.push({ name, text: 'dropped out · ' + drink });
+  return out;
+}
+
+function Counter({ lines, onFinish, picked = {}, since = null, onSeen }) {
   const [mode, setMode] = useState('read');
   const groupedLines = useMemo(() => KopiOrders.groups(lines).flatMap(group => group.items), [lines]);
+  // Counts are kept per line: a late change elsewhere must not wipe what is already on the counter.
   const [here, setHere] = useState({});
-  useEffect(() => setHere({}), [lines]);
+  const changes = lateChanges(since, picked);
   const total = lines.reduce((sum, line) => sum + line.who.length, 0);
   const got = lines.reduce((sum, line) => sum + Math.min(here[line.line] || 0, line.who.length), 0);
   if (!lines.length) return html`<main class="counter-page"><div class="empty"><p>Nobody tapped yet.</p></div></main>`;
@@ -1593,6 +1746,12 @@ function Counter({ lines, onFinish }) {
       <button class=${'mtab' + (mode === 'read' ? ' on' : '')} onClick=${() => setMode('read')}>Order receipt</button>
       <button class=${'mtab' + (mode === 'check' ? ' on' : '')} onClick=${() => setMode('check')}>On the counter · ${got}/${total}</button>
     </div>
+    ${changes.length > 0 && html`<div class="late-changes" role="alert">
+      <strong>Changed after you started ordering</strong>
+      <ul>${changes.map(c => html`<li><b>${c.name}</b> ${c.text}</li>`)}</ul>
+      <p>The receipt below already includes these.</p>
+      <button class="ghost" onClick=${onSeen}>Got it</button>
+    </div>`}
     <${SpeakOrder} lines=${groupedLines} />
     <${OrderReceipt} lines=${lines} collecting=${mode === 'check'} here=${here} onCount=${(line, count) => setHere(current => ({ ...current, [line]: count }))} />
     <button class="primary" onClick=${onFinish}>Finish run</button>
@@ -1879,9 +2038,12 @@ async function boot() {
   try {
     team = new KopiTeamSync(token);
     await team.load();
+    run = new KopiRun(token);
+    // Not fatal: the roster still works, and the run catches up on the next poll.
+    try { await run.load(); } catch { run.offline = true; }
     render(html`<${App} />`, root);
   } catch (error) {
-    team = null;
+    team = null; run = null;
     render(html`<main><h2>Could not load the team list</h2><p>${error.message}</p>
       <button class="ghost" onClick=${boot}>Try again</button></main>`, root);
   }

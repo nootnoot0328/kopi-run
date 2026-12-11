@@ -7,6 +7,8 @@
     "dev": "npm run build && wrangler dev",
     "test": "node --test",
     "test:browser": "node scripts/verify-mobile.mjs",
+    "test:run": "node --test scripts/verify-run.mjs",
+    "serve:local": "npm run build && node scripts/local-server.mjs",
     "deploy": "npm run build && wrangler deploy",
     "db:local": "wrangler d1 migrations apply kopi-run --local",
     "db:remote": "wrangler d1 migrations apply kopi-run --remote",

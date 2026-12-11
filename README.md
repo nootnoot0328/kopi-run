@@ -143,6 +143,38 @@ The service worker caches only the app shell, never API requests or team data.
 The original static/GitHub Pages app continues to operate locally when served
 without the Cloudflare Worker.
 
+## Today's run is shared
+
+Who is in and what they drink today are shared by every phone on the team, so a
+colleague can change their own drink on their own phone and the buyer sees it.
+Each person is one row (`run_picks`), so people tapping at the same moment never
+conflict with each other or with roster saves. Picks reset at Singapore midnight
+and when the buyer taps **Finish run**. Spare drinks with no owner stay on the
+buyer's phone.
+
+While the buyer has the counter screen open, every other phone shows
+**Lao ban is ordering already** (`run_status`). It clears when the run is
+finished, when the buyer leaves the counter, or after 20 minutes. Changes that
+arrive after the buyer opened the counter are listed at the top of their receipt.
+
+In the change-drink sheet, tapping a drink only changes today. Changing a usual
+is a separate, labelled step.
+
+### Deploying this change
+
+Apply the new migration **before** deploying the Worker, and keep the existing
+`TEAM_TOKEN_HASH` secret (the original team's link depends on it):
+
+```sh
+npx wrangler d1 export kopi-run --remote --output backup-before-runs.sql
+npm run db:remote   # applies 0003_team_runs.sql; existing tables are not changed
+npm test
+npm run deploy
+```
+
+Do not run `npm run team-link -- --rotate` as part of a deploy: it replaces the
+original team's invitation link.
+
 ## Local development and validation
 
 Create ignored `.dev.vars` containing `TEAM_TOKEN_HASH=<SHA-256 of your token>`.
@@ -155,10 +187,16 @@ npm run dev
 npm test
 ```
 
+Without a Cloudflare login, `npm run serve:local` runs the real Worker against an
+in-memory D1 with every migration applied, on port 8787, and saves a test token in
+`artifacts/team-token.txt`. `npm run test:run` then drives two phones through the
+shared run (set `KOPI_BROWSER_PATH` to a Chrome/Chromium binary if Chrome is not
+installed).
+
 Tests exercise actual local D1 storage, rejected unauthorized requests, schema
 and body limits, simultaneous saves, stale writes, client conflicts, retry after
 network failure, and a refresh response arriving after a newer save. `npm run
-deploy` builds an explicit six-file asset folder so repository files and
+deploy` builds an explicit asset folder (listed files plus assets/) so repository files and
 secrets cannot be served accidentally.
 
 `npm run test:browser` runs isolated mobile browser checks against a running local

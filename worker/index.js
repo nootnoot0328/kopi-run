@@ -107,6 +107,7 @@ async function api(request, env) {
   const registered = legacy ? null : await env.DB.prepare('SELECT name, version, data FROM registered_teams WHERE token_hash = ?').bind(hash).first();
   if (!legacy && !registered) return json({ error: 'Open the team invitation link to continue.' }, 401);
   if (path === '/api/speak') return speak(request, env);
+  if (path === '/api/run') return run(request, env, legacy ? 'legacy' : hash);
   if (path !== '/api/team') return json({ error: 'Not found.' }, 404);
   if (request.method === 'GET') {
     const row = legacy ? await env.DB.prepare('SELECT version, data FROM team_state WHERE id = 1').first() : registered;
@@ -125,6 +126,49 @@ async function api(request, env) {
     : await env.DB.prepare("UPDATE registered_teams SET data = json_set(?, '$.hero', json(COALESCE(?, json_extract(data, '$.hero'), ?))), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND version = ?").bind(...fields, hash, input.version).run();
   if (!result.meta.changes) return json({ error: 'A colleague has saved newer changes. Load the latest team list before editing again.' }, 409);
   return json({ version: input.version + 1 });
+}
+
+// Today's run: who is in and what they drink, plus whether the buyer is at the counter.
+// One row per person, so colleagues tapping at the same time never conflict.
+export const ORDERING_MS = 20 * 60 * 1000;
+const device = value => typeof value === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(value);
+async function runState(env, team, day, now) {
+  const picks = await env.DB.prepare('SELECT person_key AS key, who, drink, updated_at AS at FROM run_picks WHERE team_key = ? AND day = ?').bind(team, day).all();
+  const status = await env.DB.prepare('SELECT device, started_at AS startedAt, until FROM run_status WHERE team_key = ? AND until > ?').bind(team, now).first();
+  return json({ day, now, picks: picks.results, ordering: status || null });
+}
+async function run(request, env, team) {
+  const now = Date.now(), day = KopiSettings.singaporeDay(new Date(now)).date;
+  if (request.method === 'GET') return runState(env, team, day, now);
+  if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+  const input = await body(request, 2048, 'Request is too large.');
+  if (input instanceof Response) return input;
+  const db = env.DB;
+  if (input?.action === 'pick') {
+    if (!text(input.key) || !text(input.who) || !(input.drink === null || text(input.drink))) return json({ error: 'Invalid drink change.' }, 400);
+    await db.prepare('DELETE FROM run_picks WHERE team_key = ? AND day <> ?').bind(team, day).run();
+    if (input.drink === null) {
+      await db.prepare('DELETE FROM run_picks WHERE team_key = ? AND person_key = ?').bind(team, input.key).run();
+    } else {
+      const count = await db.prepare('SELECT COUNT(*) AS n FROM run_picks WHERE team_key = ? AND person_key <> ?').bind(team, input.key).first();
+      if (count.n >= 500) return json({ error: 'Too many people in this run.' }, 400);
+      await db.prepare('INSERT INTO run_picks (team_key, person_key, day, who, drink, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (team_key, person_key) DO UPDATE SET day = excluded.day, who = excluded.who, drink = excluded.drink, updated_at = excluded.updated_at')
+        .bind(team, input.key, day, input.who, input.drink, now).run();
+    }
+  } else if (input?.action === 'ordering' && device(input.device) && typeof input.on === 'boolean') {
+    if (input.on) {
+      await db.prepare('INSERT INTO run_status (team_key, device, started_at, until) VALUES (?, ?, ?, ?) ON CONFLICT (team_key) DO UPDATE SET started_at = CASE WHEN run_status.device = excluded.device AND run_status.until > ? THEN run_status.started_at ELSE excluded.started_at END, device = excluded.device, until = excluded.until')
+        .bind(team, input.device, now, now + ORDERING_MS, now).run();
+    } else {
+      await db.prepare('DELETE FROM run_status WHERE team_key = ? AND device = ?').bind(team, input.device).run();
+    }
+  } else if (input?.action === 'finish' && device(input.device)) {
+    await db.prepare('DELETE FROM run_picks WHERE team_key = ?').bind(team).run();
+    await db.prepare('DELETE FROM run_status WHERE team_key = ?').bind(team).run();
+  } else {
+    return json({ error: 'Invalid run update.' }, 400);
+  }
+  return runState(env, team, day, now);
 }
 
 async function registerTeam(request, env) {
@@ -151,7 +195,7 @@ export default {
     try {
       const path = new URL(request.url).pathname;
       if (path.startsWith('/api/')) return await api(request, env);
-      if (!path.startsWith('/assets/') && !['/', '/index.html', '/manifest-v2.webmanifest', '/settings.js', '/team.js', '/people.js', '/orders.js', '/speech.js', '/sw.js'].includes(path)) return new Response('Not found', { status: 404 });
+      if (!path.startsWith('/assets/') && !['/', '/index.html', '/manifest-v2.webmanifest', '/settings.js', '/team.js', '/people.js', '/orders.js', '/run.js', '/speech.js', '/sw.js'].includes(path)) return new Response('Not found', { status: 404 });
       const response = await env.ASSETS.fetch(request);
       const headers = new Headers(response.headers);
       headers.set('Referrer-Policy', 'no-referrer');
