@@ -11,7 +11,7 @@ const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application
 const link = origin + '/#team=' + token;
 const read = async () => { const response = await fetch(origin + '/api/team', { headers }); assert.equal(response.status, 200); return response.json(); };
 let browser;
-test.before(async () => { await mkdir('artifacts', { recursive: true }); browser = await chromium.launch({ headless: true, channel: process.env.KOPI_BROWSER_CHANNEL || 'chrome' }); });
+test.before(async () => { await mkdir('artifacts', { recursive: true }); browser = await chromium.launch({ headless: true, ...(process.env.KOPI_BROWSER_PATH ? { executablePath: process.env.KOPI_BROWSER_PATH } : { channel: process.env.KOPI_BROWSER_CHANNEL || 'chrome' }) }); });
 test.after(async () => { await browser?.close(); });
 const fixture = () => ({ roster: [
   { id: 'alice', name: 'Alice', usuals: ['Kopi O', 'Teh'], groups: ['Office'] },
@@ -20,6 +20,8 @@ const fixture = () => ({ roster: [
 async function seed(state = fixture()) {
   const snapshot = await read();
   assert.equal((await fetch(origin + '/api/team', { method: 'PUT', headers, body: JSON.stringify({ version: snapshot.version, state }) })).status, 200);
+  // Today's picks are shared on the server now, so each test starts from an empty run.
+  await fetch(origin + '/api/run', { method: 'POST', headers, body: JSON.stringify({ action: 'finish', device: 'test-reset-0000' }) });
 }
 async function context(t, time = '2026-10-30T04:00:00Z') {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'America/Los_Angeles' });
@@ -47,7 +49,8 @@ async function editUsual(page, name, oldDrink, newDrink) {
   await page.getByRole('button', { name: "Who's in", exact: true }).click();
   if (!(await card(page, name).getAttribute('class')).includes(' on')) await card(page, name).locator('.cardmain').click();
   await card(page, name).locator('.edit').click();
-  await page.getByRole('button', { name: oldDrink, exact: true }).click();
+  // Tapping a usual now picks it for today; editing is the separate "Change usual" step.
+  await page.getByRole('button', { name: 'Change usual ' + oldDrink, exact: true }).click();
   await page.locator('.soft-drinks').getByRole('button', { name: newDrink, exact: true }).click();
   assert.equal(await page.locator('.preview strong').innerText(), newDrink);
   await save(page, () => page.getByRole('button', { name: 'Save usual drink', exact: true }).click());
@@ -135,7 +138,7 @@ test('manual sync states, unchanged checks, failed requests and concurrent edits
 test('free text switches to base buttons, soft drinks preview and save through all composers', { timeout: 60000 }, async t => {
   await seed(); const { page } = await context(t); await open(page);
   await card(page, 'Alice').locator('.cardmain').click(); await card(page, 'Alice').locator('.edit').click();
-  await page.getByRole('button', { name: 'Kopi O', exact: true }).click();
+  await page.getByRole('button', { name: 'Change usual Kopi O', exact: true }).click();
   const input = () => page.getByPlaceholder('Calamansi ice lemon tea, 100 Plus…');
   await input().fill('Free text');
   assert.equal(await page.locator('.bases button:disabled').count(), 0);
@@ -154,11 +157,14 @@ test('free text switches to base buttons, soft drinks preview and save through a
   await save(page, () => page.getByRole('button', { name: 'Save usual drink', exact: true }).click());
   assert.equal((await read()).state.roster[0].usuals[0], 'Ice Lemon Tea');
   await card(page, 'Alice').locator('.edit').click();
-  await page.getByRole('button', { name: 'Drink something different today', exact: true }).click();
+  await page.getByRole('button', { name: 'Something different today', exact: true }).click();
   await input().fill('Typed'); await page.locator('.bases button').filter({ hasText: /^Milo$/ }).click();
   assert.equal(await input().inputValue(), '');
   await page.locator('.soft-drinks').getByRole('button', { name: 'Coke', exact: true }).click();
-  await save(page, () => page.getByRole('button', { name: 'Use this', exact: true }).click());
+  // A drink that is not a usual now asks: today only, or keep it as a usual.
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Today only', exact: true }).click();
+  await page.waitForFunction(() => !run.queue.length);
   assert.equal((await read()).state.roster[0].usuals[0], 'Ice Lemon Tea');
   assert.equal(await card(page, 'Alice').locator('.drink').innerText(), 'Coke');
   await page.getByRole('button', { name: '+ Someone else', exact: false }).click();

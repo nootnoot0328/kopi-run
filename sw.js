@@ -1,8 +1,8 @@
 /* Caches the app so it opens with no signal.
    Only index.html exists — everything else is inlined as data URIs.
    Bump VERSION every time you edit index.html, or the phone keeps the old copy. */
-const VERSION = 'kopi-run-v21';
-const SHELL = ['./', './index.html', './settings.js', './team.js', './people.js', './orders.js', './speech.js', './manifest-v2.webmanifest', './assets/kopirun-wordmark-v1.jpg', './assets/kopirun-header-light-v2.png', './assets/kopirun-icon-180-v1.png', './assets/kopirun-icon-192-v1.png', './assets/kopirun-icon-512-v1.png'];
+const VERSION = 'kopi-run-v22';
+const SHELL = ['./', './index.html', './settings.js', './team.js', './people.js', './orders.js', './run.js', './speech.js', './manifest-v2.webmanifest', './assets/kopirun-wordmark-v1.jpg', './assets/kopirun-header-light-v2.png', './assets/kopirun-icon-180-v1.png', './assets/kopirun-icon-192-v1.png', './assets/kopirun-icon-512-v1.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(
