@@ -133,9 +133,9 @@ async function api(request, env) {
 export const ORDERING_MS = 20 * 60 * 1000;
 const device = value => typeof value === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(value);
 async function runState(env, team, day, now) {
-  const picks = await env.DB.prepare('SELECT person_key AS key, who, drink, updated_at AS at FROM run_picks WHERE team_key = ? AND day = ?').bind(team, day).all();
+  const picks = await env.DB.prepare('SELECT person_key AS key, who, drink, included, updated_at AS at FROM run_picks WHERE team_key = ? AND day = ?').bind(team, day).all();
   const status = await env.DB.prepare('SELECT device, started_at AS startedAt, until FROM run_status WHERE team_key = ? AND until > ?').bind(team, now).first();
-  return json({ day, now, picks: picks.results, ordering: status || null });
+  return json({ day, now, picks: picks.results.filter(p => p.included), paused: picks.results.filter(p => !p.included), ordering: status || null });
 }
 async function run(request, env, team) {
   const now = Date.now(), day = KopiSettings.singaporeDay(new Date(now)).date;
@@ -146,14 +146,15 @@ async function run(request, env, team) {
   const db = env.DB;
   if (input?.action === 'pick') {
     if (!text(input.key) || !text(input.who) || !(input.drink === null || text(input.drink))) return json({ error: 'Invalid drink change.' }, 400);
+    if (input.day && input.day !== day) return json({ error: 'This run has expired.' }, 409);
     await db.prepare('DELETE FROM run_picks WHERE team_key = ? AND day <> ?').bind(team, day).run();
     if (input.drink === null) {
-      await db.prepare('DELETE FROM run_picks WHERE team_key = ? AND person_key = ?').bind(team, input.key).run();
+      await db.prepare('UPDATE run_picks SET included = 0, updated_at = ? WHERE team_key = ? AND person_key = ? AND day = ?').bind(now, team, input.key, day).run();
     } else {
       const count = await db.prepare('SELECT COUNT(*) AS n FROM run_picks WHERE team_key = ? AND person_key <> ?').bind(team, input.key).first();
       if (count.n >= 500) return json({ error: 'Too many people in this run.' }, 400);
-      await db.prepare('INSERT INTO run_picks (team_key, person_key, day, who, drink, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (team_key, person_key) DO UPDATE SET day = excluded.day, who = excluded.who, drink = excluded.drink, updated_at = excluded.updated_at')
-        .bind(team, input.key, day, input.who, input.drink, now).run();
+      await db.prepare('INSERT INTO run_picks (team_key, person_key, day, who, drink, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (team_key, person_key) DO UPDATE SET day = excluded.day, who = excluded.who, included = 1, drink = CASE WHEN ? AND run_picks.day = excluded.day THEN run_picks.drink ELSE excluded.drink END, updated_at = excluded.updated_at')
+        .bind(team, input.key, day, input.who, input.drink, now, input.resume === true ? 1 : 0).run();
     }
   } else if (input?.action === 'ordering' && device(input.device) && typeof input.on === 'boolean') {
     if (input.on) {

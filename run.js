@@ -6,6 +6,7 @@ globalThis.KopiRun = class KopiRun {
     this.token = token;
     this.fetcher = (...args) => fetcher(...args);
     this.listeners = new Set();
+    this.paused = [];
     this.picks = [];        // as last confirmed by the server
     this.ordering = null;   // { device, startedAt, until } while someone is at the counter
     this.queue = [];        // changes not yet confirmed, oldest first
@@ -27,6 +28,8 @@ globalThis.KopiRun = class KopiRun {
     return data;
   }
   apply(data) {
+    this.day = data.day;
+    this.paused = data.paused || [];
     this.picks = data.picks;
     this.ordering = data.ordering;
     if (Number.isFinite(data.now)) this.skew = data.now - Date.now();
@@ -43,14 +46,16 @@ globalThis.KopiRun = class KopiRun {
     finally { this.emit(); }
   }
   push(op) {
-    // A newer change for the same person replaces an unsent older one.
-    if (op.action === 'pick') this.queue = this.queue.filter(q => !(q.action === 'pick' && q.key === op.key && q !== this.inFlight));
+    // Preserve the order of drink edits and toggles, even offline.
     this.queue.push(op);
     this.generation++;
     this.emit();
     return this.flush();
   }
-  pick(key, who, drink) { return this.push({ action: 'pick', key, who, drink: drink ?? null }); }
+  pick(key, who, drink, resume = false) {
+    return this.push({ action: 'pick', key, who, drink: drink ?? null, resume,
+      day: KopiSettings.singaporeDay(new Date(Date.now() + this.skew)).date });
+  }
   setOrdering(device, on) {
     this.queue = this.queue.filter(q => q.action !== 'ordering' || q === this.inFlight);
     return this.push({ action: 'ordering', device, on });
@@ -93,14 +98,28 @@ globalThis.KopiRun = class KopiRun {
   }
   /* Today's picks as { name: drink }, for the roster this phone has now.
      People are matched by their stable identity, so a rename keeps their drink. */
-  view(roster) {
-    const byKey = new Map(this.picks.map(p => [p.key, p]));
+  view(roster, includePaused = false) {
+    const today = KopiSettings.singaporeDay(new Date(Date.now() + this.skew)).date;
+    const byKey = new Map();
+    if (!this.day || this.day === today) {
+      for (const p of this.paused) byKey.set(p.key, { ...p, paused: true });
+      for (const p of this.picks) byKey.set(p.key, p);
+    }
     for (const op of this.queue) {
       if (op.action === 'finish') byKey.clear();
-      else if (op.action === 'pick') { if (op.drink === null) byKey.delete(op.key); else byKey.set(op.key, { key: op.key, who: op.who, drink: op.drink }); }
+      else if (op.action === 'pick' && op.day === today) {
+        const last = byKey.get(op.key);
+        if (op.drink === null) {
+          if (last) byKey.set(op.key, { ...last, paused: true });
+        } else {
+          const drink = op.resume && last ? last.drink : op.drink;
+          byKey.set(op.key, { key: op.key, who: op.who, drink });
+        }
+      }
     }
     const out = {};
     for (const pick of byKey.values()) {
+      if (pick.paused && !includePaused) continue;
       const person = roster.find(p => KopiPeople.identity(p) === pick.key) || roster.find(p => p.name === pick.who);
       if (person) out[person.name] = pick.drink;
     }

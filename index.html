@@ -1010,7 +1010,13 @@ function App() {
     return [...m.entries()].map(([line, who]) => ({ line, who })).sort((a, b) => b.who.length - a.who.length);
   }, [orders]);
 
+  const choices = run ? run.view(roster, true) : picked;
   function toggle(name) {
+    if (run && !pickedRef.current[name]) {
+      const person = roster.find(r => r.name === name);
+      void run.pick(KopiPeople.identity(person), name, person.usuals[0], true);
+      return;
+    }
     setPicked((p) => {
       if (p[name]) { const q = { ...p }; delete q[name]; return q; }
       const person = roster.find((r) => r.name === name);
@@ -1153,7 +1159,7 @@ function App() {
       ${team ? html`<${TeamStatus} detailed=${screen === 'set'} />` : !standalone && html`<${InstallBanner} />`}
       ${run && (screen === 'who' || screen === 'drink') && html`<${OrderingAlert} hero=${hero} />`}
       ${(screen === 'who' || screen === 'drink') && hero.enabled !== false && html`<${BuyerHero} hero=${hero} />`}
-      ${screen === "who" && html`<${Who} ...${{ roster, picked, extras, setExtras, orders, lines, toggle, setSheet, setScreen, groups, group, setGroup }} onStartCounter=${startCounter} />`}
+      ${screen === "who" && html`<${Who} ...${{ roster, picked, choices, extras, setExtras, orders, lines, toggle, setSheet, setScreen, groups, group, setGroup }} onStartCounter=${startCounter} />`}
       ${screen === "drink" && html`<${ByDrink} roster=${roster.filter((p) => inGroup(p, group))} picked=${picked} customs=${customs}
         noteCustom=${noteCustom} setScreen=${setScreen}
         onAssign=${(who, line) => setPicked((p) => ({ ...p, [who]: line }))}
@@ -1342,7 +1348,7 @@ function InstallBanner() {
 }
 
 /* ---------- roster screen ---------- */
-function Who({ roster, picked, extras, setExtras, orders, lines, toggle, setSheet, setScreen, groups, group, setGroup, onStartCounter }) {
+function Who({ roster, picked, choices, extras, setExtras, orders, lines, toggle, setSheet, setScreen, groups, group, setGroup, onStartCounter }) {
   const shown = roster.filter((p) => inGroup(p, group));
   /* someone can be picked and then filtered out of view — say so, don't hide it */
   const offscreen = Object.keys(picked).filter((n) => {
@@ -1396,8 +1402,8 @@ function Who({ roster, picked, extras, setExtras, orders, lines, toggle, setShee
               <button class="cardmain" onClick=${() => toggle(p.name)}>
                 <div class="name">${p.name}</div>
                 <div class="drinkrow">
-                  <${DrinkIcon} line=${d || p.usuals[0]} size=${24} />
-                  <span class="drink">${d || p.usuals[0]}</span>
+                  <${DrinkIcon} line=${d || choices[p.name] || p.usuals[0]} size=${24} />
+                  <span class="drink">${d || choices[p.name] || p.usuals[0]}</span>
                 </div>
               </button>
               ${on && html`<button class="edit" onClick=${() => setSheet({ mode: "change", name: p.name })}>✎</button>`}
